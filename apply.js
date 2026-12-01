@@ -167,16 +167,18 @@
       form.reset();
       photoBlob = null;
       $("#photoPreview").hidden = true; $("#photoEmpty").hidden = false;
-      renderStatus(Reg.track(ref), true);
+      renderStatus({ ref: ref, status: "pending", name: v.fullName, kind: v.kind, licenseId: "" }, true);
     } catch (err) {
       btn.disabled = false; btn.classList.remove("is-loading");
       showAlert(alertBox, {
         type: "err",
         title: err && err.reasons ? "We can’t take this application" : "We couldn’t save your application",
-        reasons: (err && err.reasons) || [
-          "Your browser is blocking temporary storage (private mode or site data disabled)",
-          "Storage may be full — free some space and try again",
-        ],
+        reasons: (err && err.reasons && err.reasons.length) ? err.reasons : Reg.mode() === "remote"
+          ? ["We couldn’t reach the server — check your connection and try again"]
+          : [
+            "Your browser is blocking temporary storage (private mode or site data disabled)",
+            "Storage may be full — free some space and try again",
+          ],
       });
       return;
     }
@@ -208,7 +210,7 @@
           var s = document.createElement("strong"); s.textContent = t.licenseId; el.appendChild(s);
           el.appendChild(document.createElement("br"));
           var a = document.createElement("a");
-          a.href = "auth.html?role=" + (t.licenseId && Reg.getLicense(t.licenseId) && Reg.getLicense(t.licenseId).kind === "company" ? "company" : "agent") + "#signup";
+          a.href = "auth.html?role=" + (t.kind === "company" ? "company" : "agent") + "#signup";
           a.textContent = "Create your account →";
           el.appendChild(a);
         },
@@ -229,28 +231,43 @@
     lastSeen = key;
   }
 
-  function refresh() {
-    var mine = Reg.myApplication();
-    renderStatus(mine ? Reg.track(mine.ref, mine.email) : null, false);
+  var refreshing = false;
+  async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      var mine = Reg.myApplication();
+      renderStatus(mine ? await Reg.track(mine.ref, mine.email) : null, false);
+    } catch (e) {
+      /* offline or server hiccup — keep what's on screen and try again on the next poll */
+    }
+    refreshing = false;
   }
 
   /* look up by reference (works for anyone holding their reference + email) */
-  $("#trackForm").addEventListener("submit", function (e) {
+  $("#trackForm").addEventListener("submit", async function (e) {
     e.preventDefault();
-    var ref = $("#tRef").value.trim(), email = $("#tEmail").value.trim();
-    var t = ref && email ? Reg.track(ref, email) : null;
+    var ref = $("#tRef").value.trim(), email = $("#tEmail").value.trim(), t = null;
+    try { t = ref && email ? await Reg.track(ref, email) : null; } catch (err) {
+      showAlert(statusBox, { type: "err", title: "We couldn’t check right now", reasons: ["We couldn’t reach the server — try again in a moment"] });
+      return;
+    }
     if (!t) {
       showAlert(statusBox, {
         type: "err", title: "We couldn’t find that application",
-        reasons: ["Check the reference and the email address for typos", "Applications are stored in the browser where they were submitted"],
+        reasons: ["Check the reference and the email address for typos"].concat(Reg.mode() === "remote" ? [] : ["Applications are stored in the browser where they were submitted"]),
       });
       return;
     }
-    try { localStorage.setItem("lumivest:my-application", JSON.stringify({ ref: t.ref, email: email.toLowerCase() })); } catch (err) {}
+    Reg.rememberApplication(t.ref, email);
     renderStatus(t, false);
   });
   $("#tRef").addEventListener("input", function (e) { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""); });
 
-  Reg.onChange(refresh); // live: the CEO's decision appears without reloading
+  Reg.onChange(refresh); // live: the CEO's decision appears without reloading (polls the server every 15s)
+  Reg.ready().then(function () {
+    if (Reg.mode() === "remote") $("#privacyText").textContent = "Your photo and NIN are sent securely to LUMI-VEST, stored encrypted, used only to review your application, and deleted as soon as a decision is made (or after 14 days).";
+    else $("#privacyText").textContent = "Your photo and NIN stay in a temporary space on this device — never on the website — and are deleted as soon as a decision is made.";
+  });
   refresh();
 })();

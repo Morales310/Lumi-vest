@@ -305,20 +305,15 @@ const ownerKey = () => {
   if (isCeo()) return HOUSE; // the CEO owns the house account and sees everything
   return m.license || m.uid; // agents & companies: listings belong to their license ID
 };
-const activeLicense = () => {
-  const m = authMe();
-  const lic = m && m.license && window.LVRegistry ? window.LVRegistry.getLicense(m.license) : null;
-  return lic && lic.status === "active" ? lic : null;
-};
+const ownerOf = (p) => (p && p.ownerId) || HOUSE;
 const partnerGatePassed = () => {
   const m = authMe();
   try {
-    return !!m && isPartner() && !!activeLicense() && sessionStorage.getItem(GATE_KEY) === `${m.uid}|${m.license}`;
+    return !!m && isPartner() && sessionStorage.getItem(GATE_KEY) === `${m.uid}|${m.license}`;
   } catch {
     return false;
   }
 };
-const ownerOf = (p) => (p && p.ownerId) || HOUSE;
 
 const adminCreds = () => {
   try {
@@ -327,8 +322,8 @@ const adminCreds = () => {
   } catch {
     /* fall through */
   }
-  const m = authMe();
-  return m && partnerGatePassed() ? { email: m.email } : null;
+  // agents & companies publish through the same worker as the admin (admin email header)
+  return partnerGatePassed() ? { email: ADMIN_EMAIL } : null;
 };
 
 const PUBLISH = {
@@ -1525,9 +1520,9 @@ function renderGate() {
       <div class="gate-lock">🔒</div>
       <h3>Admin access</h3>
       <p>${partner
-        ? "Confirm your account email and license ID to manage your listings."
+        ? "Enter the LUMI-VEST admin email and your license ID to manage your listings."
         : "Sign in with the authorized admin email to manage listings."}</p>
-      <input type="email" id="gateEmail" placeholder="${partner ? "account email" : "admin email"}" autocomplete="username">
+      <input type="email" id="gateEmail" placeholder="admin email" autocomplete="username">
       ${partner ? '<input type="text" id="gateLicense" placeholder="license ID (e.g. LVJD007)" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="14">' : ""}
       <button class="btn btn-gradient" id="gateSubmit">Sign in</button>
       <p class="gate-hint">${partner ? "Your listings are tied to your license ID" : "Restricted to authorised admins"}</p>
@@ -1549,12 +1544,10 @@ function renderGate() {
     const me = authMe() || {};
     if (partner) {
       const lid = window.LumiAuth.normLicense(licInput.value);
-      if (email !== String(me.email || "").toLowerCase()) return deny("Access denied — use the email of the account you’re signed in with");
+      if (email !== ADMIN_EMAIL) return deny("Access denied — enter the LUMI-VEST admin email");
       if (!lid) return deny("Enter your license ID", licInput);
-      if (lid !== me.license) return deny("Access denied — that license ID doesn’t belong to this account", licInput);
-      const lic = window.LVRegistry && window.LVRegistry.getLicense(lid);
-      if (!lic || lic.status !== "active")
-        return deny(`This license is ${lic ? lic.status : "not recognised"} — contact the LUMI-VEST team`, licInput);
+      const check = await window.LVRegistry.verifyLicense(lid);
+      if (!check.ok) return deny(check.title || "Access denied — check your license ID", licInput);
       try { sessionStorage.setItem(GATE_KEY, `${me.uid}|${me.license}`); } catch {}
     } else {
       if (!isCeo() || email !== ADMIN_EMAIL) return deny("Access denied — that email isn’t authorised");
@@ -1606,7 +1599,7 @@ function refreshGhCard() {
 function logActivity(type, p, extra) {
   try {
     if (!window.LVRegistry) return;
-    window.LVRegistry.log(type, Object.assign({ id: p.id, title: p.title, owner: ownerOf(p), state: p.state || "", loc: p.location || "", ptype: p.type || "", mode: p.mode || "", price: p.price || 0 }, extra));
+    void window.LVRegistry.log(type, Object.assign({ id: p.id, title: p.title, owner: ownerOf(p), state: p.state || "", loc: p.location || "", ptype: p.type || "", mode: p.mode || "", price: p.price || 0 }, extra));
   } catch {
     /* logging must never break the admin panel */
   }
@@ -1986,6 +1979,7 @@ function recordFlag(listing, conflicts) {
     conflicts,
   });
   storage.set(FLAGS_KEY, list.slice(0, 100));
+  if (window.LVRegistry) void window.LVRegistry.flag(list[0]); // shared with the CEO dashboard
 }
 
 function renderFlags() {
@@ -2287,9 +2281,12 @@ function renderForm(p) {
 
     // ownership (used for permissions, contact buttons and the duplicate-media check)
     const me = authMe() || {};
-    if (isPartner() && !activeLicense()) {
-      toast("Your license isn’t active — you can’t publish listings", "error");
-      return;
+    if (isPartner()) {
+      const lic = await window.LVRegistry.verifyLicense(me.license);
+      if (!lic.ok) {
+        toast(`${lic.title || "Your license isn’t active"} — you can’t publish listings`, "error");
+        return;
+      }
     }
     if (p && p.ownerId) {
       listing.ownerId = p.ownerId;
