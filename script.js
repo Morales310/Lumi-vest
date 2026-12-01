@@ -1108,7 +1108,7 @@ menuDrop.addEventListener("click", (e) => {
     $("#menuUserName").textContent = label;
     $("#menuUserEmail").textContent = me.email || "";
     const roleName = { customer: "Customer", agent: "Agent", company: "Company" }[me.role] || "Customer";
-    $("#menuUserRole").textContent = me.company ? `${roleName} · ${me.company}` : roleName;
+    $("#menuUserRole").textContent = me.role === "ceo" ? "C . E . O" : me.company ? `${roleName} · ${me.company}` : roleName;
     box.hidden = false;
   }
 })();
